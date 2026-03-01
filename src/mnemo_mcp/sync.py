@@ -42,9 +42,6 @@ if TYPE_CHECKING:
     from mnemo_mcp.db import MemoryDB
 
 
-# Rclone version to download
-_RCLONE_VERSION = "v1.68.2"
-
 # Expected SHA256 checksums for rclone archives (v1.68.2)
 _RCLONE_CHECKSUMS = {
     "linux-amd64": "0e6fa18051e67fc600d803a2dcb10ddedb092247fc6eee61be97f64ec080a13c",
@@ -118,14 +115,25 @@ def _get_platform_info() -> tuple[str, str, str]:
     return os_name, arch, ext
 
 
+def _extract_zip_sync(zip_path: Path, target_path: Path, binary_name: str) -> bool:
+    """Synchronous helper to extract rclone binary from zip."""
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            if info.filename.endswith(binary_name) and not info.is_dir():
+                with zf.open(info) as src:
+                    target_path.write_bytes(src.read())
+                return True
+    return False
+
+
 async def _download_rclone() -> Path | None:
     """Download rclone binary for current platform.
 
     Returns path to binary on success, None on failure.
     """
     os_name, arch, ext = _get_platform_info()
-    archive_name = f"rclone-{_RCLONE_VERSION}-{os_name}-{arch}.zip"
-    url = f"https://github.com/rclone/rclone/releases/download/{_RCLONE_VERSION}/{archive_name}"
+    archive_name = f"rclone-{settings.rclone_version}-{os_name}-{arch}.zip"
+    url = f"https://github.com/rclone/rclone/releases/download/{settings.rclone_version}/{archive_name}"
 
     install_dir = _get_rclone_dir()
     install_dir.mkdir(parents=True, exist_ok=True)
@@ -134,7 +142,7 @@ async def _download_rclone() -> Path | None:
     if target_path.exists():
         return target_path
 
-    logger.info(f"Downloading rclone {_RCLONE_VERSION} for {os_name}-{arch}...")
+    logger.info(f"Downloading rclone {settings.rclone_version} for {os_name}-{arch}...")
 
     try:
         async with httpx.AsyncClient(follow_redirects=True) as client:
@@ -170,18 +178,13 @@ async def _download_rclone() -> Path | None:
             )
 
         # Extract rclone binary from zip
-        with zipfile.ZipFile(tmp_path, "r") as zf:
-            # Find rclone binary in archive
-            binary_name = f"rclone{ext}"
-            for info in zf.infolist():
-                if info.filename.endswith(binary_name) and not info.is_dir():
-                    # Extract to temp, then move
-                    with zf.open(info) as src:
-                        target_path.write_bytes(src.read())
-                    break
-            else:
-                logger.error("rclone binary not found in archive")
-                return None
+        binary_name = f"rclone{ext}"
+        found = await asyncio.to_thread(
+            _extract_zip_sync, tmp_path, target_path, binary_name
+        )
+        if not found:
+            logger.error("rclone binary not found in archive")
+            return None
 
         # Make executable on Unix
         if ext == "":
